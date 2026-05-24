@@ -11,7 +11,26 @@ permissions:
   packages: write
 
 jobs:
+  verify:
+    name: codegen-drift
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: config/go.mod
+
+      # Regenerate analytics.ts from analytics.go via tygo and fail if the
+      # committed output drifts. Catches "edited a Go wire type but forgot
+      # `make codegen`" PRs before the stale .ts ships to web.
+      - name: codegen drift check
+        run: make -C config codegen-check
+
   build:
+    needs: verify
     name: build-${{ matrix.service }}
     runs-on: ubuntu-latest
     strategy:
