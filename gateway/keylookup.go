@@ -16,7 +16,7 @@ import (
 	"golang.org/x/crypto/argon2"
 )
 
-// keyPrefixLive is the only prefix accepted at v1. vt_test_ is reserved.
+// keyPrefixLive is the only prefix accepted. There is no test-mode key.
 const keyPrefixLive = "vt_live_"
 
 // keyTotalLen — "vt_live_" (8) + base32-no-padding of 32 random bytes (52).
