@@ -124,7 +124,7 @@ func main() {
 	r.Use(middleware.Recoverer)
 	r.Use(middleware.Timeout(10 * time.Second))
 
-	rps := envFloat("VETO_RATE_RPS", 1.0)   // 60 req/min steady-state
+	rps := envFloat("VETO_RATE_RPS", 1.0)    // 60 req/min steady-state
 	burst := envFloat("VETO_RATE_BURST", 20) // short spike tolerance
 	limiter := newIPLimiter(ctx, rps, burst)
 
@@ -135,6 +135,9 @@ func main() {
 	//   orgRateLimit        → per-org cap check, needs Entry
 	//   handleCheck         → actual work + metering emit
 	r.Post("/v1/check", rateLimit(limiter)(auth(lookup, verified, staticKeys, orgRateLimit(orgRL, handleCheck(metering)))))
+	// OpenAI /v1/moderations dialect (SPEC §3.4.1). Same auth + rate-limit +
+	// metering chain as /v1/check; reuses the canonical runVerdict pipeline.
+	r.Post("/v1/moderations", rateLimit(limiter)(auth(lookup, verified, staticKeys, orgRateLimit(orgRL, handleModerations(metering)))))
 
 	srv := &http.Server{
 		Addr:              ":8080",
@@ -267,6 +270,99 @@ func healthz(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
+// verdict is the result of running the detection pipeline over one piece
+// of text. It is the shared currency between /v1/check, /v1/moderations,
+// and any future surface — detection logic lives here exactly once so the
+// adapters (LiteLLM, Portkey, OpenAI moderations) can never drift from the
+// canonical decision (SPEC §9.2 source-of-truth rule).
+type verdict struct {
+	findings     []Finding
+	action       string
+	allowed      bool
+	redacted     string
+	degraded     []string
+	inferenceDur time.Duration
+}
+
+// runVerdict scans text across the requested categories and returns the
+// decision. Empty cats defaults to the full pii/secrets/injection sweep.
+// scanCategory runs on the running redaction accumulator (so secrets are
+// masked before the PII pass); injection runs on the original text.
+func runVerdict(ctx context.Context, text string, cats []string) verdict {
+	if len(cats) == 0 {
+		cats = []string{"pii", "secrets", "injection"}
+	}
+
+	findings := []Finding{}
+	redacted := text
+	var inferenceDur time.Duration
+	var degraded []string
+
+	for _, c := range cats {
+		switch c {
+		case "pii":
+			f, red := scanCategory(redacted, "pii")
+			findings = append(findings, f...)
+			redacted = red
+		case "secrets":
+			f, red := scanCategory(redacted, "secrets")
+			findings = append(findings, f...)
+			redacted = red
+		case "injection":
+			ictx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			f, dur, err := detectInjection(ictx, text)
+			cancel()
+			inferenceDur += dur
+			if err != nil {
+				slog.WarnContext(ctx, "inference", "err", err)
+				degraded = append(degraded, "injection")
+			} else {
+				findings = append(findings, f...)
+			}
+		}
+	}
+
+	action, allowed := decideAction(findings)
+	return verdict{
+		findings:     findings,
+		action:       action,
+		allowed:      allowed,
+		redacted:     redacted,
+		degraded:     degraded,
+		inferenceDur: inferenceDur,
+	}
+}
+
+// decideAction maps findings → (action, allowed). Any high-severity finding
+// blocks; otherwise a pii/secrets finding triggers redact; else allow.
+func decideAction(findings []Finding) (string, bool) {
+	action := "allow"
+	for _, f := range findings {
+		if f.Severity == "high" {
+			return "block", false
+		}
+		if (f.Category == "pii" || f.Category == "secrets") && action == "allow" {
+			action = "redact"
+		}
+	}
+	return action, true
+}
+
+// severityMax returns the highest severity present across findings, or
+// "none" when there are no findings. Used by the moderations veto.* block.
+func severityMax(findings []Finding) string {
+	rank := map[string]int{"low": 1, "medium": 2, "high": 3}
+	best := "none"
+	bestRank := 0
+	for _, f := range findings {
+		if rank[f.Severity] > bestRank {
+			bestRank = rank[f.Severity]
+			best = f.Severity
+		}
+	}
+	return best
+}
+
 func handleCheck(metering *Metering) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
@@ -321,60 +417,17 @@ func handleCheck(metering *Metering) http.HandlerFunc {
 			return
 		}
 
-		cats := req.Categories
-		if len(cats) == 0 {
-			cats = []string{"pii", "secrets", "injection"}
-		}
-
-		findings := []Finding{}
-		redacted := req.Text
-		var inferenceDur time.Duration
-		var degraded []string
-
-		for _, c := range cats {
-			switch c {
-			case "pii":
-				f, red := scanCategory(redacted, "pii")
-				findings = append(findings, f...)
-				redacted = red
-			case "secrets":
-				f, red := scanCategory(redacted, "secrets")
-				findings = append(findings, f...)
-				redacted = red
-			case "injection":
-				ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-				f, dur, err := detectInjection(ctx, req.Text)
-				cancel()
-				inferenceDur += dur
-				if err != nil {
-					slog.WarnContext(r.Context(), "inference", "err", err)
-					degraded = append(degraded, "injection")
-				} else {
-					findings = append(findings, f...)
-				}
-			}
-		}
-
-		action := "allow"
-		allowed := true
-		for _, f := range findings {
-			if f.Severity == "high" {
-				action = "block"
-				allowed = false
-				break
-			}
-			if (f.Category == "pii" || f.Category == "secrets") && action == "allow" {
-				action = "redact"
-			}
-		}
+		v := runVerdict(r.Context(), req.Text, req.Categories)
+		findings := v.findings
+		inferenceDur := v.inferenceDur
 
 		resp := CheckResponse{
-			Allowed:   allowed,
-			Action:    action,
-			Findings:  findings,
-			Redacted:  redacted,
+			Allowed:   v.allowed,
+			Action:    v.action,
+			Findings:  v.findings,
+			Redacted:  v.redacted,
 			LatencyMs: float64(time.Since(start).Microseconds()) / 1000.0,
-			Degraded:  degraded,
+			Degraded:  v.degraded,
 		}
 
 		// Marshal first so we can attribute byte_count_out to the event,
@@ -402,7 +455,7 @@ func handleCheck(metering *Metering) http.HandlerFunc {
 			OrgID:       entry.OrgID,
 			ProjectID:   entry.ProjectID,
 			KeyID:       entry.KeyID,
-			Action:      action,
+			Action:      v.action,
 			Categories:  findingCategories(findings),
 			Rules:       findingRules(findings),
 			Pairs:       findingPairs(findings),

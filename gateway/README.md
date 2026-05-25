@@ -130,6 +130,26 @@ Response:
 
 Inference outages are **soft-failed** — a `log.Printf("inference error: %v", err)` is emitted and the response excludes injection findings. Regex findings still ship (fail-degraded mode).
 
+### `POST /v1/moderations`
+
+OpenAI `/v1/moderations`-compatible surface (SPEC §3.4.1) — drop-in for the
+OpenAI SDK, `litellm.moderation()`, Kong, and Portkey's moderation hook. Same
+auth + rate-limit + metering as `/v1/check`; reuses the same `runVerdict` core
+(`moderations.go`).
+
+```json
+// request
+{ "input": "text or array of strings", "model": "omni-moderation-latest" }
+```
+
+- `input` accepts a string or `[]string`; multimodal/image inputs → `400 unsupported_input_type`.
+- Response is OpenAI's exact shape. `flagged: true` iff Veto `action == "block"`.
+- In v1 the 11 OpenAI categories are all `false`/`0.0` (no toxicity head yet); injection/pii/secrets surface only under the `veto` extension on each result (`veto.action`, `veto.redacted`, `veto.findings`, …).
+- One metering event is emitted per `input` item (a batch of N is N scanned requests).
+
+For the **named-provider** integrations (LiteLLM `guardrail: veto`, Portkey
+catalog plugin), see `../integrations/`.
+
 ---
 
 ## Detection coverage
@@ -309,7 +329,7 @@ Tracked here so the reader doesn't expect SPEC features that haven't been wired:
 - **Hyperscan.** Intel Hyperscan for multi-pattern matching on x86, with RE2 as the ARM fallback. Today it's RE2 only (Go stdlib).
 - **Per-key / per-org rate-limit.** Per-IP token bucket only today. Per-org budgets land with the metering pipeline (same Redis instance the cache lives on).
 - **Metering.** Gateway resolves `(org_id, project_id, tier)` per request but does not yet emit usage events. Next slice — see `veto-docs/PLAN.md` §3.
-- **Proxy mode.** Transparent forwarding to OpenAI/Anthropic/etc. via `base_url` swap. Not wired — only the REST `/v1/check` mode exists.
+- **Proxy mode.** Transparent forwarding to OpenAI/Anthropic/etc. via `base_url` swap. Not wired — today the surfaces are REST `/v1/check` and OpenAI-compat `/v1/moderations`.
 - **Streaming.** Pre-check on streamed chunks + injected control frames (`event: veto.block`) — not yet.
 - **gRPC to inference.** Today the gateway → inference link is HTTP/JSON. Production target is gRPC + protobuf.
 - **Audit log.** Hash-chained event log + HMAC + S3 Object Lock — not yet.
