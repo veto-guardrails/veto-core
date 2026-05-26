@@ -19,9 +19,17 @@ Apache-2.0, so it satisfies LiteLLM's contribution licensing.
 |---|---|
 | `veto.py` | `litellm/proxy/guardrails/guardrail_hooks/veto/veto.py` |
 | `__init__.py` | `litellm/proxy/guardrails/guardrail_hooks/veto/__init__.py` |
+| `config_model.py` | `litellm/types/proxy/guardrails/guardrail_hooks/veto.py` |
+| `test_veto.py` | `tests/test_litellm/proxy/guardrails/guardrail_hooks/test_veto.py` |
 | `docs/veto.md` | `docs/my-website/docs/proxy/guardrails/veto.md` (+ sidebar entry) |
 
-Plus the three one-line registry edits below.
+These are verbatim mirrors of the files submitted to `BerriAI/litellm` (kept
+in sync as the source-of-record per the workspace SSOT rule). `config_model.py`
+and `test_veto.py` import from the litellm package layout (`.base`,
+`litellm.proxy.…`) — those imports resolve only inside litellm; here they are
+reference copies, not runnable from this directory.
+
+Plus the registry / enum / UI one-line edits below.
 
 ---
 
@@ -34,44 +42,68 @@ Plus the three one-line registry edits below.
 1. **Copy the hook** → `litellm/proxy/guardrails/guardrail_hooks/veto/veto.py`
    (+ an empty `__init__.py` in that dir).
 
-2. **Register the enum value** in `litellm/types/guardrails.py`, class
+2. **Copy the config model** → `config_model.py` to
+   `litellm/types/proxy/guardrails/guardrail_hooks/veto.py`. This is
+   `VetoGuardrailConfigModel(GuardrailConfigModel)` (api_key / api_base /
+   categories fields + `ui_friendly_name() → "Veto"`). The hook's
+   `get_config_model()` staticmethod imports it lazily.
+
+3. **Register the enum value** in `litellm/types/guardrails.py`, class
    `SupportedGuardrailIntegrations`:
    ```python
    VETO = "veto"
    ```
 
-3. **Add the initializer** in
-   `litellm/proxy/guardrails/guardrail_initializers.py`:
+4. **Add the initializer** in
+   `litellm/proxy/guardrails/guardrail_initializers.py` (typed signature
+   matching the surrounding initializers; `litellm` is already imported at
+   module top there):
    ```python
-   def initialize_veto(litellm_params, guardrail):
-       import litellm
+   def initialize_veto(litellm_params: LitellmParams, guardrail: Guardrail):
        from litellm.proxy.guardrails.guardrail_hooks.veto.veto import VetoGuardrail
 
-       _veto = VetoGuardrail(
+       _veto_callback = VetoGuardrail(
            guardrail_name=guardrail.get("guardrail_name", "veto"),
            api_base=litellm_params.api_base,
            api_key=litellm_params.api_key,
            event_hook=litellm_params.mode,
            default_on=litellm_params.default_on,
        )
-       litellm.logging_callback_manager.add_litellm_callback(_veto)
-       return _veto
+       litellm.logging_callback_manager.add_litellm_callback(_veto_callback)
+       return _veto_callback
    ```
 
-4. **Wire it into the registry** in
-   `litellm/proxy/guardrails/guardrail_registry.py` — add to
-   `guardrail_initializer_registry` and import the initializer:
+5. **Wire it into the registry** in
+   `litellm/proxy/guardrails/guardrail_registry.py` — import the initializer
+   and add to `guardrail_initializer_registry`:
    ```python
    from .guardrail_initializers import initialize_veto
    # ...
    SupportedGuardrailIntegrations.VETO.value: initialize_veto,
    ```
 
-5. **Docs** → copy `docs/veto.md` to
-   `docs/my-website/docs/proxy/guardrails/veto.md` and add a sidebar entry in
-   `docs/my-website/sidebars.js` under the guardrails section.
+6. **UI Guardrail Garden** (`ui/litellm-dashboard/src/components/guardrails/`)
+   — four edits, no `eval` block (no vanity F1 numbers, SPEC §1):
+   - `public/assets/logos/veto.svg` — copy from `veto-docs/assets/icon.svg`.
+   - `guardrail_garden_data.ts` — add the Veto partner card to
+     `PARTNER_GUARDRAIL_CARDS` (`providerKey: "Veto"`).
+   - `guardrail_garden_configs.ts` — add the `veto` preset to
+     `GUARDRAIL_PRESETS` (`provider: "Veto"`, `mode: "pre_call"`).
+   - `guardrail_info_helpers.tsx` — add `Veto: "veto"` to
+     `guardrail_provider_map` and `Veto: …veto.svg` to `guardrailLogoMap`.
 
-6. Lead the docs page with the benchmark link (`bench.vetocheck.com`) per
+7. **Tests** → copy `test_veto.py` to
+   `tests/test_litellm/proxy/guardrails/guardrail_hooks/test_veto.py`
+   (21 unit tests). Run `make test-unit`; the dashboard guardrail vitest suite
+   covers the UI edits.
+
+8. **Docs** → copy `docs/veto.md` to
+   `docs/my-website/docs/proxy/guardrails/veto.md` and add a sidebar entry in
+   `docs/my-website/sidebars.js` under the guardrails section. (litellm now
+   keeps docs in the separate `BerriAI/litellm-docs` repo — file the docs as a
+   second PR there if the main repo's `docs/my-website/` lacks a sidebar.)
+
+9. Lead the docs page with the benchmark link (`bench.vetocheck.com`) per
    SPEC §9.2 risk mitigation.
 
 ---

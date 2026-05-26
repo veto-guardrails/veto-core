@@ -11,15 +11,19 @@
 # contract. See veto-core/integrations/litellm/README.md for the full PR
 # checklist (enum + initializer + registry edits).
 
-from typing import Any, List, Literal, Optional, Union
+from typing import TYPE_CHECKING, Any, List, Literal, Optional, Type, Union
 
 import httpx
 
 from litellm import DualCache
-from litellm._logging import verbose_proxy_logger
 from litellm.integrations.custom_guardrail import CustomGuardrail
 from litellm.proxy._types import UserAPIKeyAuth
 from litellm.types.utils import ModelResponse
+
+if TYPE_CHECKING:
+    from litellm.types.proxy.guardrails.guardrail_hooks.base import (
+        GuardrailConfigModel,
+    )
 
 # Veto returns action ∈ {allow, redact, block}. block → reject the call;
 # redact → swap message content for the masked text and continue; allow → pass.
@@ -39,6 +43,14 @@ class VetoGuardrail(CustomGuardrail):
         self.categories = categories or VETO_DEFAULT_CATEGORIES
         self.client = httpx.AsyncClient(timeout=10.0)
         super().__init__(**kwargs)
+
+    @staticmethod
+    def get_config_model() -> Optional[Type["GuardrailConfigModel"]]:
+        from litellm.types.proxy.guardrails.guardrail_hooks.veto import (
+            VetoGuardrailConfigModel,
+        )
+
+        return VetoGuardrailConfigModel
 
     async def _check(self, text: str) -> dict:
         """POST one text to the Veto gateway. Returns the verdict JSON."""
