@@ -100,7 +100,7 @@ Plus the registry / enum / UI one-line edits below.
 
 7. **Tests** → copy `test_veto.py` to
    `tests/test_litellm/proxy/guardrails/guardrail_hooks/test_veto.py`
-   (21 unit tests). Run `make test-unit`; the dashboard guardrail vitest suite
+   (26 unit tests). Run `make test-unit`; the dashboard guardrail vitest suite
    covers the UI edits.
 
 8. **Docs** → copy `docs/veto.md` to
