@@ -44,9 +44,15 @@ Plus the registry / enum / UI one-line edits below.
 
 2. **Copy the config model** → `config_model.py` to
    `litellm/types/proxy/guardrails/guardrail_hooks/veto.py`. This is
-   `VetoGuardrailConfigModel(GuardrailConfigModel)` (api_key / api_base /
-   categories fields + `ui_friendly_name() → "Veto"`). The hook's
-   `get_config_model()` staticmethod imports it lazily.
+   `VetoGuardrailConfigModel(GuardrailConfigModel)` (api_key / api_base fields +
+   `ui_friendly_name() → "Veto"`). The hook's `get_config_model()` staticmethod
+   imports it lazily. It is **not** added to `LitellmParams` — Veto has no
+   provider-specific typed params beyond api_key/api_base (already on
+   `BaseLitellmParams`). Per-request detector selection is intentionally not a
+   config knob: `categories` collides with GraySwan's `Dict`-typed `categories`
+   field on `LitellmParams` (MRO), so the hook always runs all detectors
+   (pii/secrets/injection). Revisit only if a customer needs selective
+   detection.
 
 3. **Register the enum value** in `litellm/types/guardrails.py`, class
    `SupportedGuardrailIntegrations`:
