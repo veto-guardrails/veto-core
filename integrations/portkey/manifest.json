@@ -28,7 +28,7 @@
       "description": [
         {
           "type": "subHeading",
-          "text": "Scans text through the Veto gateway. Fails the guardrail (verdict=false) on a block verdict; masks PII/secrets in place (transformedData) on a redact verdict."
+          "text": "Scans text through the Veto gateway. Fails the guardrail (verdict=false) on a block verdict — and fail-closed on an unreachable gateway; masks PII/secrets in place (transformedData) on a redact verdict."
         }
       ],
       "parameters": {
@@ -48,6 +48,11 @@
             "label": "Apply redaction",
             "description": "Rewrite content when Veto returns a redact verdict.",
             "default": true
+          },
+          "timeout": {
+            "type": "number",
+            "label": "HTTP timeout (ms)",
+            "description": "Gateway call timeout. Default 30000."
           }
         },
         "required": []

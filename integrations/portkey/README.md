@@ -24,9 +24,11 @@ Plus the central registration in `plugins/index.ts` (below).
 
 ## Operator PR checklist (Portkey-AI/gateway)
 
-> Verify `../types` exports (`PluginHandler`, `PluginContext`,
-> `PluginParameters`, `HookEventType`) against the pinned gateway version
-> before opening the PR.
+> Verify against the pinned gateway version before opening the PR:
+> `../types` exports `PluginHandler` / `PluginContext` / `PluginParameters` /
+> `HookEventType`, and `../utils` exports `getCurrentContentPart` /
+> `setCurrentContentPart` / `post` / `HttpError`. (Confirmed present as of
+> 2026-05-27.)
 
 1. **Copy** `manifest.json`, `check.ts`, `check.test.ts` into a new
    `plugins/veto/` directory.
@@ -66,11 +68,27 @@ Plus the central registration in `plugins/index.ts` (below).
 
 ## Behavior notes
 
-- **Fail-open.** A non-2xx from the Veto gateway (or a thrown error) returns
-  `verdict: true` so a Veto outage does not drop the customer's traffic —
-  consistent with SPEC §1 and Portkey's own timeout-defaults-`true`.
-- **Hooks.** `beforeRequestHook` scans `context.request.text` and transforms
-  `request`; `afterRequestHook` scans `context.response.text` and transforms
-  `response`.
+- **Fail-closed.** A non-2xx from the Veto gateway, a thrown error, a timeout
+  (default 30 s, override with the `timeout` param), or a missing `apiKey`
+  returns `verdict: false`. When Veto is unreachable the adapter can't resolve
+  the org's tier config, so it applies the safe default rather than letting
+  unscanned text through — matches the LiteLLM integration (SPEC §9.2.1) and
+  the §3.6 adapter note. Distinct from Veto's in-product §3.6 tier defaults
+  (Free/Pro fail-open) and the gateway's rate-limit fail-open, both of which
+  govern Veto-internal failures, not an unreachable endpoint.
+- **No raw values logged.** `data.findings` carries only `category` / `rule` /
+  `severity` / `score`; the matched substring (`match`) and offsets are
+  stripped so PII/secrets never reach Portkey's request logs.
+- **Content extraction.** Reads/writes through the shared `../utils` helpers
+  (`getCurrentContentPart` / `setCurrentContentPart`), like Portkey's own Lakera
+  plugin — so multimodal text parts are handled and the masked body is written
+  back via the sanctioned path. `beforeRequestHook` scans the last request
+  message; `afterRequestHook` scans the response choice.
+- **Single-text API → join + re-split.** Veto's `/v1/check` takes one `text`
+  and returns one `redacted` blob, so the handler joins the non-empty text
+  parts for one scan. On a redact verdict it re-splits onto the part **only when
+  exactly one part was scanned** (the common case, incl. one text part + images).
+  If multiple text parts were joined it can't safely re-split, so it **blocks**
+  rather than forward unredacted text.
 - **Redaction** is on by default; set the function parameter `redact: false`
   to treat a redact verdict as a pass without rewriting.
