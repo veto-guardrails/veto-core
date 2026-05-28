@@ -55,6 +55,17 @@ type Event struct {
 	Status      int
 	BytesIn     int
 	BytesOut    int
+
+	// Streaming-only fields (SPEC §3.5.6). Stream marks the event as a
+	// per-stream record (one event covers many chunk POSTs). ChunkCount
+	// records how many chunks the adapter sent. TokensTotal is the
+	// rune-approximate token count (gateway-side fallback until the
+	// inference service owns the tokenizer surface). All three are zero
+	// for non-streaming /v1/check + /v1/moderations events; the
+	// aggregator can ignore them safely.
+	Stream      bool
+	ChunkCount  int
+	TokensTotal int
 }
 
 // FindingPair is one (rule, category) tuple. Encoded on the wire as
@@ -212,25 +223,34 @@ func (m *Metering) publish(parent context.Context, e Event) {
 	for _, p := range e.Pairs {
 		pairs = append(pairs, p.Rule+":"+p.Category)
 	}
+	values := map[string]any{
+		"org_id":             e.OrgID,
+		"project_id":         e.ProjectID,
+		"key_id":             e.KeyID,
+		"action":             e.Action,
+		"finding_categories": strings.Join(e.Categories, ","),
+		"finding_rules":      strings.Join(e.Rules, ","),
+		"finding_rule_pairs": strings.Join(pairs, ","),
+		"latency_ms":         strconv.FormatFloat(e.LatencyMs, 'f', 3, 64),
+		"inference_ms":       strconv.FormatFloat(e.InferenceMs, 'f', 3, 64),
+		"region":             m.region,
+		"status":             strconv.Itoa(e.Status),
+		"byte_count_in":      strconv.Itoa(e.BytesIn),
+		"byte_count_out":     strconv.Itoa(e.BytesOut),
+	}
+	// Streaming extras (SPEC §3.5.6) — only included on stream events so
+	// existing aggregator consumers see no shape change for /v1/check
+	// and /v1/moderations.
+	if e.Stream {
+		values["stream"] = "1"
+		values["chunk_count"] = strconv.Itoa(e.ChunkCount)
+		values["tokens_total"] = strconv.Itoa(e.TokensTotal)
+	}
 	args := &redis.XAddArgs{
 		Stream: streamKey,
 		MaxLen: streamMaxLen,
 		Approx: true,
-		Values: map[string]any{
-			"org_id":             e.OrgID,
-			"project_id":         e.ProjectID,
-			"key_id":             e.KeyID,
-			"action":             e.Action,
-			"finding_categories": strings.Join(e.Categories, ","),
-			"finding_rules":      strings.Join(e.Rules, ","),
-			"finding_rule_pairs": strings.Join(pairs, ","),
-			"latency_ms":         strconv.FormatFloat(e.LatencyMs, 'f', 3, 64),
-			"inference_ms":       strconv.FormatFloat(e.InferenceMs, 'f', 3, 64),
-			"region":             m.region,
-			"status":             strconv.Itoa(e.Status),
-			"byte_count_in":      strconv.Itoa(e.BytesIn),
-			"byte_count_out":     strconv.Itoa(e.BytesOut),
-		},
+		Values: values,
 	}
 	if err := m.rdb.XAdd(ctx, args).Err(); err != nil {
 		// Event already left the queue; XADD failure means the event is

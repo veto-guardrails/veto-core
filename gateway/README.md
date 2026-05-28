@@ -150,6 +150,42 @@ auth + rate-limit + metering as `/v1/check`; reuses the same `runVerdict` core
 For the **named-provider** integrations (LiteLLM `guardrail: veto`, Portkey
 catalog plugin), see `../integrations/`.
 
+### `POST /v1/check?stream_id=<uuid>` (streaming)
+
+Same endpoint as batch `/v1/check`; the presence of `stream_id` switches it
+into per-chunk mode (SPEC §3.5). The adapter posts each LLM-streamed buffer
+flush as one chunk, then a final empty `final=true` chunk at EOF. Detection
+runs in two lanes: a **fast lane** (regex/PII/secrets) on every chunk over a
+sliding window — can `block` immediately — and a **slow lane** (the ML
+injection classifier) once at `final=true` on the assembled response.
+
+```json
+// per chunk — POST /v1/check?stream_id=<uuid>&buffer=128
+{ "text": "<delta>", "chunk_index": N, "final": false, "categories": [...] }
+// response per chunk
+{ "stream_id": "...", "allowed": true, "action": "allow", "findings": [], "chunk_index": N, "final": false }
+// final chunk → full verdict + totals + redacted
+{ "stream_id": "...", "allowed": true, "action": "redact", "redacted": "...",
+  "findings": [...], "total_tokens": 412, "total_chunks": 11, "final": true }
+```
+
+The `buffer` query param overrides the default 128-token window — only
+honored on the first chunk (`chunk_index=0`); subsequent chunks reuse
+the stored size. Clamped to [64, 256].
+
+Locked behavior (SPEC §3.5):
+
+- **Window** is tunable in **tokens** (`buffer` field, clamped 64-256, default 128 ≈ 512 chars).
+- **Redact is EOF-only** — mid-stream tokens are already over the wire, so per-chunk action is `allow` or `block` only.
+- **One metering event per stream** at `final=true` (or 30 s idle → orphan sweeper). Per-chunk POSTs do **not** count against the org's rate-limit; the final does.
+- **Cross-org safe** — `stream_id` is hashed nowhere; the gateway re-verifies that the calling key's `org_id` matches the state's `org_id` on every chunk. Mismatch → 403.
+- **Degraded modes** surface in `degraded`: `["redis"]` (state can't be persisted, chunk scanned in process), `["injection"]` (slow lane unreachable at EOF), `["stream_truncated"]` (response exceeded the 32 KiB EOF-classifier cap).
+- **Requires Redis.** Static-key (`VETO_STATIC_KEYS`) OSS mode rejects streaming with 503.
+
+The LiteLLM hook (`async_post_call_streaming_iterator_hook`) and the Portkey
+streaming plugin (`supportsStreaming: true`) wrap their respective LLM
+iterators, buffer locally, and call this endpoint chunk-by-chunk.
+
 ---
 
 ## Detection coverage

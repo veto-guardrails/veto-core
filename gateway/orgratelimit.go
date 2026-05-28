@@ -122,8 +122,19 @@ func limitForTier(tier string) int64 {
 // orgRateLimit is the middleware. Must run AFTER auth so the resolved
 // Entry is in context. Pulls org_id, tier, period_start from Entry — no
 // extra round-trip to cloud.
+//
+// Streaming carve-out (SPEC §3.5.6): a streaming /v1/check chunk POST
+// carries `?stream_id=` and is one of many requests per single stream.
+// Counting each chunk against the per-org cap would let a streaming
+// customer exhaust their Free-tier quota in one prompt. The streaming
+// handler explicitly calls CheckAndIncrement once on `final=true`, so
+// the middleware just steps aside when it sees the stream_id query.
 func orgRateLimit(rl *OrgRateLimiter, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("stream_id") != "" {
+			next(w, r)
+			return
+		}
 		entry, ok := entryFromCtx(r.Context())
 		if !ok {
 			// auth didn't run, or its context didn't survive — defensive,

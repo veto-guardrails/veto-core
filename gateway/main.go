@@ -107,6 +107,24 @@ func main() {
 			os.Exit(1)
 		}
 		defer orgRL.Close()
+	}
+
+	// Streaming /v1/check state (SPEC §3.5). Lives in Redis with TTL;
+	// idle streams are reaped by a background goroutine so billing
+	// recovers on client drops. Held as a streamStore interface so the
+	// no-Redis path leaves it as a nil interface (not a typed nil
+	// wrapped in a non-nil interface) — handler's `sm == nil` check
+	// then works correctly and returns 503.
+	var streamSM streamStore
+	if redisURL != "" {
+		concrete, sErr := newRedisStreamStore(redisURL)
+		if sErr != nil {
+			slog.Error("stream store init", "err", sErr)
+			os.Exit(1)
+		}
+		streamSM = concrete
+		defer concrete.Close()
+		go runStreamSweeper(ctx, streamSM, metering, orgRL)
 	} else if !staticMode {
 		// Dynamic mode without Redis would silently disable metering AND
 		// can't even cache key lookups — fail loud at boot rather than
@@ -133,8 +151,13 @@ func main() {
 	//   rateLimit (per-IP)  → cheap, sheds obvious abuse before auth
 	//   auth                → resolves Entry into ctx (org_id, tier, period)
 	//   orgRateLimit        → per-org cap check, needs Entry
-	//   handleCheck         → actual work + metering emit
-	r.Post("/v1/check", rateLimit(limiter)(auth(lookup, verified, staticKeys, orgRateLimit(orgRL, handleCheck(metering)))))
+	//   handleCheck         → dispatch + work + metering emit
+	// handleCheck routes between the legacy request/response path
+	// (handleCheckBatch) and the streaming path (handleCheckStream) on
+	// the presence of `?stream_id=`. orgRateLimit skips its own
+	// increment for streaming chunks; the streaming handler bumps the
+	// counter once per stream on `final=true` (SPEC §3.5.6).
+	r.Post("/v1/check", rateLimit(limiter)(auth(lookup, verified, staticKeys, orgRateLimit(orgRL, handleCheck(metering, streamSM, orgRL)))))
 	// OpenAI /v1/moderations dialect (SPEC §3.4.1). Same auth + rate-limit +
 	// metering chain as /v1/check; reuses the canonical runVerdict pipeline.
 	r.Post("/v1/moderations", rateLimit(limiter)(auth(lookup, verified, staticKeys, orgRateLimit(orgRL, handleModerations(metering)))))
@@ -286,18 +309,37 @@ type verdict struct {
 
 // runVerdict scans text across the requested categories and returns the
 // decision. Empty cats defaults to the full pii/secrets/injection sweep.
-// scanCategory runs on the running redaction accumulator (so secrets are
-// masked before the PII pass); injection runs on the original text.
+// Composed of the two lanes so the streaming surface (which runs them
+// independently — fast lane per chunk, slow lane at EOF) can share the
+// exact same detection logic. No rules live outside this trio.
 func runVerdict(ctx context.Context, text string, cats []string) verdict {
+	fast := runFastLane(ctx, text, cats)
+	slow := runSlowLane(ctx, text, cats)
+	findings := append([]Finding{}, fast.findings...)
+	findings = append(findings, slow.findings...)
+	action, allowed := decideAction(findings)
+	return verdict{
+		findings:     findings,
+		action:       action,
+		allowed:      allowed,
+		redacted:     fast.redacted,
+		degraded:     slow.degraded,
+		inferenceDur: slow.inferenceDur,
+	}
+}
+
+// runFastLane runs the regex/secrets/PII sweep. No inference call — safe
+// to run per streaming chunk. The redaction accumulator passes through
+// scans in the order `cats` requests, so a secret found by the secrets
+// pass is masked before the PII pass sees the surrounding text. Same
+// behavior as the pre-refactor pipeline; only injection moved out.
+func runFastLane(ctx context.Context, text string, cats []string) verdict {
+	_ = ctx // fast lane has no I/O — ctx kept for signature parity
 	if len(cats) == 0 {
 		cats = []string{"pii", "secrets", "injection"}
 	}
-
 	findings := []Finding{}
 	redacted := text
-	var inferenceDur time.Duration
-	var degraded []string
-
 	for _, c := range cats {
 		switch c {
 		case "pii":
@@ -308,28 +350,47 @@ func runVerdict(ctx context.Context, text string, cats []string) verdict {
 			f, red := scanCategory(redacted, "secrets")
 			findings = append(findings, f...)
 			redacted = red
-		case "injection":
-			ictx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			f, dur, err := detectInjection(ictx, text)
-			cancel()
-			inferenceDur += dur
-			if err != nil {
-				slog.WarnContext(ctx, "inference", "err", err)
-				degraded = append(degraded, "injection")
-			} else {
-				findings = append(findings, f...)
-			}
 		}
 	}
-
 	action, allowed := decideAction(findings)
 	return verdict{
-		findings:     findings,
+		findings: findings,
+		action:   action,
+		allowed:  allowed,
+		redacted: redacted,
+	}
+}
+
+// runSlowLane runs the ML injection classifier. The streaming surface
+// only calls it at EOF (SPEC §3.5.1). Honors the requested `cats`: if
+// "injection" isn't in the list, the lane is a no-op.
+func runSlowLane(ctx context.Context, text string, cats []string) verdict {
+	if len(cats) == 0 {
+		cats = []string{"pii", "secrets", "injection"}
+	}
+	want := false
+	for _, c := range cats {
+		if c == "injection" {
+			want = true
+			break
+		}
+	}
+	if !want {
+		return verdict{}
+	}
+	ictx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	f, dur, err := detectInjection(ictx, text)
+	if err != nil {
+		slog.WarnContext(ctx, "inference", "err", err)
+		return verdict{degraded: []string{"injection"}, inferenceDur: dur}
+	}
+	action, allowed := decideAction(f)
+	return verdict{
+		findings:     f,
 		action:       action,
 		allowed:      allowed,
-		redacted:     redacted,
-		degraded:     degraded,
-		inferenceDur: inferenceDur,
+		inferenceDur: dur,
 	}
 }
 
@@ -363,7 +424,10 @@ func severityMax(findings []Finding) string {
 	return best
 }
 
-func handleCheck(metering *Metering) http.HandlerFunc {
+// handleCheckBatch is the request/response path: one POST, one verdict,
+// one metering event. The streaming path (handleCheckStream) is a
+// sibling; both are dispatched from handleCheck (check_stream.go).
+func handleCheckBatch(metering *Metering) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
