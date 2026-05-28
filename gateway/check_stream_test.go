@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -408,12 +409,15 @@ func TestStream_InvalidStreamID(t *testing.T) {
 		strings.Repeat("a", 33), // one long of 32
 		strings.Repeat("a", 36), // 36 chars but no dashes
 		"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaZ", // bad final char
-		"contains spaces",
+		"contains spacesXXXXXXXXXXXXXXXXX",     // 32 chars but contains space (invalid hex)
 		"xyz!@#",
 		"550e8400-e29b-41d4-a716-44665544000",  // 35 chars
 		"550e8400+e29b+41d4+a716+446655440000", // wrong separator
 	} {
-		req := httptest.NewRequest(http.MethodPost, "/v1/check?stream_id="+bad, strings.NewReader(`{}`))
+		// URL-encode so spaces / specials don't break NewRequest itself —
+		// the handler reads stream_id via Query().Get() which auto-decodes,
+		// so the raw value reaches validStreamID exactly as intended.
+		req := httptest.NewRequest(http.MethodPost, "/v1/check?stream_id="+url.QueryEscape(bad), strings.NewReader(`{}`))
 		req = req.WithContext(context.WithValue(req.Context(), ctxKeyEntry, testEntry()))
 		rec := httptest.NewRecorder()
 		handleCheckStream(nil, sm, nil)(rec, req)
