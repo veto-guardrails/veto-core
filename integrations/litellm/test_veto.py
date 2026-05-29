@@ -576,9 +576,7 @@ class TestVetoStreaming:
         # redact is EOF-only and can't unsay yielded tokens → streaming
         # honors only block; a final redact verdict releases the tail as-is.
         chunks = [_stream_chunk("email a@b.com")]
-        with _patch_stream(
-            veto_guardrail, [_verdict("redact", redacted="email X")]
-        ):
+        with _patch_stream(veto_guardrail, [_verdict("redact", redacted="email X")]):
             out = await _collect(
                 veto_guardrail.async_post_call_streaming_iterator_hook(
                     MagicMock(), _aiter(chunks), {"model": "gpt-x"}
