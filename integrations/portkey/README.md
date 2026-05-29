@@ -92,3 +92,15 @@ Plus the central registration in `plugins/index.ts` (below).
   rather than forward unredacted text.
 - **Redaction** is on by default; set the function parameter `redact: false`
   to treat a redact verdict as a pass without rewriting.
+- **Streaming (SPEC §3.5.8): input-side + non-streaming output only.** Portkey
+  plugins run at `beforeRequestHook` / `afterRequestHook` on the *assembled*
+  request/response JSON — the gateway has no per-chunk hook and no
+  `supportsStreaming` manifest field. For streaming responses the gateway
+  routes through `handleStreamingMode` and passes `responseJSON = null` to
+  hooks, so `getResponseContentPart(null)` yields no text and this handler
+  no-ops (`skipped: "empty"`). Net: Veto-via-Portkey scans **streaming inputs**
+  (the prompt is fully available to `beforeRequestHook`) and **non-streaming
+  outputs**, but cannot scan streaming *output* content. For streaming-output
+  protection use the LiteLLM integration, whose
+  `async_post_call_streaming_iterator_hook` buffers + blocks mid-stream against
+  Veto's stateful `/v1/check?stream_id=` endpoint.

@@ -111,6 +111,32 @@ func (rl *OrgRateLimiter) CheckAndIncrement(ctx context.Context, orgID, tier str
 	return true, count
 }
 
+// Peek reports whether the org is already at/over its cap WITHOUT
+// incrementing. Used by the streaming handler at stream start: a chunked
+// stream bumps the counter once at EOF (SPEC §3.5.6), so the per-chunk
+// path can't enforce via increment — instead it peeks the current count
+// before creating stream state. Fail-open: Redis error → allowed.
+func (rl *OrgRateLimiter) Peek(ctx context.Context, orgID, tier string, periodStartUnix int64) bool {
+	if rl == nil || rl.rdb == nil {
+		return true
+	}
+	limit := limitForTier(tier)
+	if limit <= 0 {
+		return true // Pro/Enterprise: no hard cap
+	}
+	opCtx, cancel := context.WithTimeout(ctx, rateLimitOpTimeout)
+	defer cancel()
+	count, err := rl.rdb.Get(opCtx, rateKey(orgID, periodStartUnix)).Int64()
+	if errors.Is(err, redis.Nil) {
+		return true // no counter yet → under cap
+	}
+	if err != nil {
+		slog.WarnContext(ctx, "ratelimit peek failed — failing open", "err", err, "org_id", orgID)
+		return true
+	}
+	return count < limit
+}
+
 // limitForTier returns the hard cap (>0) for tiers we enforce. 0 means
 // "no hard cap" (Pro, Enterprise, or unknown — fail-open). Sources from
 // the cross-repo config so the dashboard and the enforcer can never

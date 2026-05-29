@@ -103,16 +103,44 @@ func handleCheckStream(metering *Metering, sm streamStore, rl *OrgRateLimiter) h
 		state, exists, err := sm.Get(r.Context(), streamID)
 		if err != nil {
 			// Redis down: degraded mode. Scan this chunk in process (no
-			// cross-chunk window), no metering at EOF. Best-effort safety
-			// vs unsafe pass-through.
+			// cross-chunk window, offsets chunk-local), no metering at EOF.
+			// Best-effort safety vs unsafe pass-through — the fast-lane
+			// verdict still gates (SPEC §3.5.7), so a block on the current
+			// chunk is honored even without state.
 			slog.WarnContext(r.Context(), "stream state load", "err", err, "stream_id", streamID)
 			fast := runFastLane(r.Context(), req.Text, req.Categories)
+			if fast.action == "block" {
+				writeJSON(w, http.StatusOK, CheckStreamResponse{
+					StreamID:   streamID,
+					Allowed:    false,
+					Action:     "block",
+					Findings:   fast.findings,
+					LatencyMs:  msSince(start),
+					Degraded:   []string{"redis"},
+					ChunkIndex: req.ChunkIndex,
+					Final:      req.Final,
+				})
+				return
+			}
 			perChunkRespond(w, start, streamID, req, fast, []string{"redis"})
 			return
 		}
 
 		switch {
 		case !exists && req.ChunkIndex == 0:
+			// orgRateLimit middleware steps aside for streaming (the cap is
+			// one event per stream, bumped at EOF — SPEC §3.5.6), so enforce
+			// the Free-tier cap here at stream start with a read-only peek.
+			// Without this a capped Free org could stream unbounded since the
+			// EOF increment never rejects. Fail-open on Redis trouble.
+			if rl != nil && !rl.Peek(r.Context(), entry.OrgID, entry.Tier, entry.CurrentPeriodStart) {
+				w.Header().Set("Retry-After", "3600")
+				writeJSON(w, http.StatusTooManyRequests, map[string]any{
+					"error": "monthly request cap reached",
+					"tier":  entry.Tier,
+				})
+				return
+			}
 			buf, _ := strconv.Atoi(r.URL.Query().Get("buffer"))
 			state = &StreamState{
 				OrgID:         entry.OrgID,

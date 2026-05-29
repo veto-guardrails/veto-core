@@ -133,3 +133,22 @@ guardrails:
 
 A `block` verdict raises HTTP 400 with the findings under `detail.veto`; a
 `redact` verdict masks the offending span in place and the call continues.
+
+### Streaming responses (SPEC §3.5)
+
+`async_post_call_streaming_iterator_hook` wraps the upstream streaming
+iterator for output protection. It buffers ~`buffer_tokens` (default 128) of
+assistant text locally and **holds** those chunks until Veto's stateful
+streaming endpoint (`POST /v1/check?stream_id=<uuid>&buffer=N`) clears the
+buffer, then releases them. The fast lane (regex/secrets) runs per buffer
+flush; the slow lane (AI classifiers) runs once at EOF (`final=true`).
+
+- **block** mid-stream → the held buffer is dropped (never yielded) and a
+  `finish_reason: "content_filter"` terminal chunk closes the stream.
+- **redact** is EOF-only and can't unsay already-yielded tokens, so the
+  streaming path honors only `block`; a final `redact` verdict releases the
+  tail unmodified (SPEC §3.5.1).
+- **fail-closed** — any gateway error blocks the stream remainder.
+- Non-chat stream shapes (raw bytes SSE / Responses events) pass through
+  unscanned on output; the prompt is still covered by the pre-call /
+  moderation hooks.

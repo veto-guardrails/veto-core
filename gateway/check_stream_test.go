@@ -519,6 +519,32 @@ func TestStream_RedisDownDegradedMode(t *testing.T) {
 	}
 }
 
+func TestStream_RedisDownStillBlocks(t *testing.T) {
+	// Degraded mode (Redis Get fails) must still honor a fast-lane block —
+	// dropping it would pass a secret through unguarded (SPEC §3.5.7).
+	sm := newMemStreamStore()
+	sm.failGet = true
+	const awsKey = "AKIAIOSFODNN7EXAMPLE"
+	code, resp := callStream(t, sm, testEntry(), sid("cccc1111"), CheckStreamRequest{
+		Text: "here: " + awsKey, ChunkIndex: 2,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("want 200, got %d", code)
+	}
+	if resp.Action != "block" || resp.Allowed {
+		t.Fatalf("degraded mode must block on secret, got action=%q allowed=%v", resp.Action, resp.Allowed)
+	}
+	gotRedis := false
+	for _, d := range resp.Degraded {
+		if d == "redis" {
+			gotRedis = true
+		}
+	}
+	if !gotRedis {
+		t.Errorf("Degraded should carry redis, got %+v", resp.Degraded)
+	}
+}
+
 func TestStream_StreamingNeedsRedis(t *testing.T) {
 	// nil sm → 503; static-key OSS mode would hit this path.
 	req := httptest.NewRequest(http.MethodPost, "/v1/check?stream_id="+sid("d000"), strings.NewReader(`{"text":"x"}`))
