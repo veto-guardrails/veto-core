@@ -26,7 +26,10 @@ from typing import (
 from fastapi import HTTPException
 
 from litellm import DualCache
-from litellm.integrations.custom_guardrail import CustomGuardrail
+from litellm.integrations.custom_guardrail import (
+    CustomGuardrail,
+    log_guardrail_information,
+)
 from litellm.llms.custom_httpx.http_handler import (
     get_async_httpx_client,
     httpxSpecialProvider,
@@ -358,6 +361,7 @@ class VetoGuardrail(CustomGuardrail):
                 message.content = await self._scan_text(content)
         return response
 
+    @log_guardrail_information
     async def apply_guardrail(
         self,
         inputs: "GenericGuardrailAPIInputs",
