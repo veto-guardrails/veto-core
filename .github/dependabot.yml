@@ -1,0 +1,47 @@
+version: 2
+updates:
+  # Go modules — two independent modules in this repo.
+  - package-ecosystem: gomod
+    directory: /gateway
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      go-deps:
+        patterns: ["*"]
+  - package-ecosystem: gomod
+    directory: /config
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+
+  # Python inference service (uv-managed lockfile).
+  - package-ecosystem: uv
+    directory: /inference
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      py-deps:
+        patterns: ["*"]
+
+  # Pinned GitHub Actions SHAs — Dependabot keeps the pins current and the
+  # `# vX.Y.Z` comments in sync.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # Docker base images for both services.
+  - package-ecosystem: docker
+    directory: /gateway
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker
+    directory: /inference
+    schedule:
+      interval: weekly

@@ -1,0 +1,11 @@
+# Default owner for everything — required reviewer on PRs once branch
+# protection's "require review from Code Owners" is enabled.
+# Adjust to a @veto-guardrails/<team> handle if you add maintainers.
+* @OdysseusU
+
+# Security-sensitive surfaces — call out explicitly so a future team split
+# still routes these for review.
+/gateway/          @OdysseusU
+/.github/          @OdysseusU
+/config/keycache.go @OdysseusU
+SECURITY.md        @OdysseusU
