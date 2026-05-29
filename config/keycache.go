@@ -20,6 +20,12 @@ type KeyCacheEntry struct {
 	Tier               string `json:"tier"`
 	HashArgon2id       string `json:"hash_argon2id"`
 	CurrentPeriodStart int64  `json:"current_period_start"`
+	// Checks is the per-key ceiling on which guardrail categories run
+	// (subset of {pii, secrets, injection}). Empty = all enabled
+	// (back-compat). A request's `categories` can narrow within this set
+	// but never widen it — the gateway intersects the two. See the
+	// gateway's effectiveCategories.
+	Checks []string `json:"checks,omitempty"`
 }
 
 // KeyCachePrefix namespaces the Redis keys cloud writes and the gateway

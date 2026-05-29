@@ -108,7 +108,7 @@ func handleCheckStream(metering *Metering, sm streamStore, rl *OrgRateLimiter) h
 			// verdict still gates (SPEC §3.5.7), so a block on the current
 			// chunk is honored even without state.
 			slog.WarnContext(r.Context(), "stream state load", "err", err, "stream_id", streamID)
-			fast := runFastLane(r.Context(), req.Text, req.Categories)
+			fast := runFastLane(r.Context(), req.Text, effectiveCategories(req.Categories, entry.Checks))
 			if fast.action == "block" {
 				writeJSON(w, http.StatusOK, CheckStreamResponse{
 					StreamID:   streamID,
@@ -143,12 +143,14 @@ func handleCheckStream(metering *Metering, sm streamStore, rl *OrgRateLimiter) h
 			}
 			buf, _ := strconv.Atoi(r.URL.Query().Get("buffer"))
 			state = &StreamState{
-				OrgID:         entry.OrgID,
-				ProjectID:     entry.ProjectID,
-				KeyID:         entry.KeyID,
-				Tier:          entry.Tier,
-				PeriodStart:   entry.CurrentPeriodStart,
-				Categories:    req.Categories,
+				OrgID:       entry.OrgID,
+				ProjectID:   entry.ProjectID,
+				KeyID:       entry.KeyID,
+				Tier:        entry.Tier,
+				PeriodStart: entry.CurrentPeriodStart,
+				// Resolve the per-key ceiling once at stream start; every
+				// subsequent chunk reuses state.Categories.
+				Categories:    effectiveCategories(req.Categories, entry.Checks),
 				WindowChars:   clampBufferTokens(buf) * charsPerToken,
 				CreatedAtNs:   time.Now().UnixNano(),
 				LastChunkAtNs: time.Now().UnixNano(),
@@ -476,4 +478,3 @@ func runStreamSweeper(ctx context.Context, sm streamStore, m *Metering, rl *OrgR
 		}
 	}
 }
-

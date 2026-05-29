@@ -307,6 +307,49 @@ type verdict struct {
 	inferenceDur time.Duration
 }
 
+// allCategories is the full detection sweep. Single declaration reused by
+// the lane defaults and effectiveCategories so the set can't drift.
+var allCategories = []string{"pii", "secrets", "injection"}
+
+// categoryNone is a sentinel passed to the lanes when a key's ceiling and
+// the request's categories intersect to nothing — it matches no rule, so
+// the lanes scan nothing and return allow. Distinct from an empty slice,
+// which the lanes treat as "scan all".
+const categoryNone = "__none__"
+
+// effectiveCategories applies the per-key ceiling (Entry.Checks) to the
+// request's requested categories. The key's Checks are the maximum
+// enabled set; a request can narrow within it but never widen it
+// (decision 2026-05-29: key is the ceiling, request narrows).
+//
+//   - empty key checks  → ceiling is all categories (back-compat)
+//   - empty request     → run the full ceiling
+//   - both present      → intersection, preserving ceiling order
+//   - empty intersection → {categoryNone} (scan nothing, not "scan all")
+func effectiveCategories(req, keyChecks []string) []string {
+	ceiling := keyChecks
+	if len(ceiling) == 0 {
+		ceiling = allCategories
+	}
+	if len(req) == 0 {
+		return ceiling
+	}
+	reqSet := make(map[string]struct{}, len(req))
+	for _, c := range req {
+		reqSet[c] = struct{}{}
+	}
+	out := make([]string, 0, len(ceiling))
+	for _, c := range ceiling {
+		if _, ok := reqSet[c]; ok {
+			out = append(out, c)
+		}
+	}
+	if len(out) == 0 {
+		return []string{categoryNone}
+	}
+	return out
+}
+
 // runVerdict scans text across the requested categories and returns the
 // decision. Empty cats defaults to the full pii/secrets/injection sweep.
 // Composed of the two lanes so the streaming surface (which runs them
@@ -336,7 +379,7 @@ func runVerdict(ctx context.Context, text string, cats []string) verdict {
 func runFastLane(ctx context.Context, text string, cats []string) verdict {
 	_ = ctx // fast lane has no I/O — ctx kept for signature parity
 	if len(cats) == 0 {
-		cats = []string{"pii", "secrets", "injection"}
+		cats = allCategories
 	}
 	findings := []Finding{}
 	redacted := text
@@ -366,7 +409,7 @@ func runFastLane(ctx context.Context, text string, cats []string) verdict {
 // "injection" isn't in the list, the lane is a no-op.
 func runSlowLane(ctx context.Context, text string, cats []string) verdict {
 	if len(cats) == 0 {
-		cats = []string{"pii", "secrets", "injection"}
+		cats = allCategories
 	}
 	want := false
 	for _, c := range cats {
@@ -481,7 +524,12 @@ func handleCheckBatch(metering *Metering) http.HandlerFunc {
 			return
 		}
 
-		v := runVerdict(r.Context(), req.Text, req.Categories)
+		// Per-key ceiling: the key's enabled checks bound which categories
+		// run; the request's `categories` can only narrow within them.
+		// entry is attached by auth(); on the impossible miss, entry.Checks
+		// is nil → effectiveCategories falls back to the request as-is.
+		keyEntry, _ := entryFromCtx(r.Context())
+		v := runVerdict(r.Context(), req.Text, effectiveCategories(req.Categories, keyEntry.Checks))
 		findings := v.findings
 		inferenceDur := v.inferenceDur
 

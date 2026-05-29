@@ -116,10 +116,14 @@ func handleModerations(metering *Metering) http.HandlerFunc {
 			model = "omni-moderation-latest"
 		}
 
+		// Per-key ceiling applies to moderations too: a key with injection
+		// disabled won't flag injection here. No request-side categories in
+		// the OpenAI dialect, so the ceiling is the full effective set.
+		cats := effectiveCategories(nil, entry.Checks)
 		results := make([]moderationResult, 0, len(texts))
 		for _, text := range texts {
 			itemStart := time.Now()
-			v := runVerdict(r.Context(), text, nil)
+			v := runVerdict(r.Context(), text, cats)
 			latency := float64(time.Since(itemStart).Microseconds()) / 1000.0
 
 			res := moderationResult{
