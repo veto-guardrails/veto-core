@@ -1,0 +1,23 @@
+title = "veto-core gitleaks config"
+
+# Inherit gitleaks' default rule set, then allowlist this repo's known
+# non-secrets: test fixtures and the literal key-prefix used by parsing code.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Test fixtures, canonical example keys, and parser literals — not real secrets"
+# File paths whose secret-shaped strings are intentional (unit-test inputs,
+# the smoke-test matrix, and source that handles the vt_live_ prefix string).
+paths = [
+  '''.*_test\.go$''',
+  '''.*\.test\.ts$''',
+  '''integrations/litellm/test_veto\.py$''',
+  '''scripts/test\.sh$''',
+  '''gateway/staticauth\.go$''',
+  '''config/keycache\.go$''',
+]
+# AWS's canonical documentation example key (not a credential).
+regexes = [
+  '''AKIAIOSFODNN7EXAMPLE''',
+]
