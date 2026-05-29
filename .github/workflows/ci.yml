@@ -82,16 +82,24 @@ jobs:
           uvx pip-audit -r requirements.txt
 
   secrets:
-    name: gitleaks
+    # TruffleHog instead of gitleaks-action — the latter now requires a paid
+    # GITLEAKS_LICENSE for org repos. --only-verified reports a secret only
+    # when it can confirm the credential is live, so the repo's fake test
+    # fixtures (AKIAIOSFODNN7EXAMPLE, vt_live_… dummies) don't trip it.
+    # GitHub native secret scanning + push protection (repo setting) is the
+    # primary control; this is the PR-time belt-and-suspenders.
+    name: trufflehog
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2.3.9
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: TruffleHog
+        uses: trufflesecurity/trufflehog@37b77001d0174ebec2fcca2bd83ff83a6d45a3ab # v3.95.3
+        with:
+          path: ./
+          extra_args: --only-verified
 
   dependency-review:
     name: dependency-review
