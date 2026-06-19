@@ -1,4 +1,4 @@
-FROM golang:1.23-alpine AS build
+FROM golang:1.26-alpine AS build
 WORKDIR /src
 # Sibling-module replace: gateway/go.mod points at ../config. Both folders
 # must be in the build context, so this Dockerfile builds from the repo
