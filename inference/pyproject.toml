@@ -4,14 +4,14 @@ version = "0.1.0"
 description = "Veto inference service — prompt injection / PII / toxicity classifiers."
 requires-python = ">=3.11,<3.13"
 dependencies = [
-    "fastapi==0.115.4",
-    "uvicorn[standard]==0.32.0",
+    "fastapi==0.138.1",
+    "uvicorn[standard]==0.49.0",
     "transformers==4.45.2",
-    "pydantic==2.9.2",
-    "sentencepiece==0.2.0",
-    "protobuf==5.28.2",
+    "pydantic==2.13.4",
+    "sentencepiece==0.2.1",
+    "protobuf==7.35.1",
     "tokenizers==0.20.1",
-    "torch==2.4.1",
+    "torch==2.12.1",
 ]
 
 [[tool.uv.index]]
